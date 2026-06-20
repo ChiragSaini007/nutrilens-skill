@@ -52,9 +52,9 @@ async function analyzeFoodPhoto(imageUrl: string): Promise<NutritionAnalysis> {
         { type: 'image', source: { type: 'base64', media_type: mimeType, data: base64Image } },
         {
           type: 'text',
-          text: `Analyze this food image and return ONLY this JSON structure with no markdown, no explanation, no extra fields:
+          text: `Analyze this image for food or drinks and return ONLY this JSON structure with no markdown, no explanation, no extra fields:
 {
-  "foodItems": ["apple", "rice", ...],
+  "foodItems": ["apple", "water", "coffee", ...],
   "totalCalories": 350,
   "protein": 12,
   "carbs": 45,
@@ -64,8 +64,8 @@ async function analyzeFoodPhoto(imageUrl: string): Promise<NutritionAnalysis> {
   "healthImpact": "One concise sentence on health impact.",
   "mealSummary": "5 words max, e.g. grilled chicken with rice"
 }
-Rules: foodItems is an array of strings. mealSummary is max 5 words, lowercase, no punctuation. healthImpact is exactly 1 sentence under 20 words.
-If no food is visible return: {"foodItems":[],"totalCalories":0,"protein":0,"carbs":0,"fat":0,"fiber":0,"healthScore":0,"healthImpact":"No food detected","mealSummary":"no food detected"}`
+Rules: foodItems is an array of strings. Include drinks and beverages (water=0 kcal, coffee, juice, etc). mealSummary is max 5 words, lowercase, no punctuation. healthImpact is exactly 1 sentence under 20 words.
+If no food or drinks visible return: {"foodItems":[],"totalCalories":0,"protein":0,"carbs":0,"fat":0,"fiber":0,"healthScore":0,"healthImpact":"No food or drinks detected","mealSummary":"no food detected"}`
         }
       ]
     }]
