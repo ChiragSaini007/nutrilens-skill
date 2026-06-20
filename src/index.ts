@@ -36,7 +36,7 @@ interface NutritionAnalysis {
 
 // ─── Vision Analysis ─────────────────────────────────────────────────────────
 
-async function analyzeFoodPhoto(imageUrl: string): Promise<NutritionAnalysis> {
+async function analyzeFoodPhoto(imageUrl: string, userQuery?: string): Promise<NutritionAnalysis> {
   const imageResponse = await fetch(imageUrl);
   const imageBuffer = await imageResponse.arrayBuffer();
   const base64Image = Buffer.from(imageBuffer).toString('base64');
@@ -52,7 +52,7 @@ async function analyzeFoodPhoto(imageUrl: string): Promise<NutritionAnalysis> {
         { type: 'image', source: { type: 'base64', media_type: mimeType, data: base64Image } },
         {
           type: 'text',
-          text: `Analyze this image for food or drinks and return ONLY this JSON structure with no markdown, no explanation, no extra fields:
+          text: `${userQuery ? `The user asked: "${userQuery}". Keep this in mind when writing healthImpact and mealSummary.\n\n` : ''}Analyze this image for food or drinks and return ONLY this JSON structure with no markdown, no explanation, no extra fields:
 {
   "foodItems": ["apple", "water", "coffee", ...],
   "totalCalories": 350,
@@ -109,9 +109,10 @@ async function processWebhookEvent(opts: {
   const isPhotoChannel = event.channel === 'media.photo' || event.channel === 'instant.image';
   if (!isPhotoChannel || !event.items?.length) return;
 
+  const userQuery = event.items[0].userQuery || event.query || '';
   let analysis: NutritionAnalysis;
   try {
-    analysis = await analyzeFoodPhoto(event.items[0].url);
+    analysis = await analyzeFoodPhoto(event.items[0].url, userQuery);
   } catch (err) {
     console.error('[Analysis] vision error:', err);
     await postCallback(callbackUrl, requestId, [{
@@ -248,9 +249,10 @@ async function handleDialog(args: any) {
   // ── Real-time food photo (instant.image or phone image) ───────────────────
 
   if (items.length > 0) {
+    const userQuery = utterance || items[0].userQuery || '';
     let analysis: NutritionAnalysis;
     try {
-      analysis = await analyzeFoodPhoto(items[0].url);
+      analysis = await analyzeFoodPhoto(items[0].url, userQuery);
     } catch {
       return { content: [{ type: 'text', text: 'Could not analyze the photo — try a clearer shot.' }] };
     }
