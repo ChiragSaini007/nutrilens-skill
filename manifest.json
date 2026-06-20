@@ -1,35 +1,35 @@
 {
-  "name": "Template Skill",
-  "description": "Starter hybrid skill for voice dialog and background photo logging.",
+  "name": "NutriLens",
+  "description": "Analyzes food photos to calculate calories, macronutrients, and provide health impact assessment with nutritional insights.",
   "version": "1.0.0",
   "interface": "hybrid",
   "endpoints": {
-    "webhook": "https://your-domain.ngrok-free.app/webhook",
-    "mcp": "https://your-domain.ngrok-free.app/mcp",
-    "install_webhook": "https://your-domain.ngrok-free.app/install",
-    "user_install_url": "https://your-domain.ngrok-free.app/trace-install"
+    "webhook": "https://raving-overlord-trousers.ngrok-free.dev/webhook",
+    "mcp": "https://raving-overlord-trousers.ngrok-free.dev/mcp",
+    "install_webhook": "https://raving-overlord-trousers.ngrok-free.dev/install",
+    "deletion_webhook": "https://raving-overlord-trousers.ngrok-free.dev/delete-user"
   },
   "triggers": [
-    { "channel": "instant.message", "routing_mode": "active" },
     { "channel": "instant.image", "routing_mode": "active" },
-    { "channel": "media.photo", "routing_mode": "passive" }
+    { "channel": "media.photo", "routing_mode": "passive" },
+    { "channel": "instant.message", "routing_mode": "active", "filter": { "hasImage": true } }
   ],
   "domains": {
-    "general": "Handle general greetings and tests for the template skill. Match utterances like 'test template' or 'hello from template'."
+    "nutrition": "Analyze food photos to estimate calories, macronutrients (protein, carbs, fat, fiber), and provide health impact assessments. Handles queries like 'how many calories is this?', 'what are the macros?', 'is this healthy?', 'log my meal', 'analyze my food'."
   },
   "execution": {
     "mode": "async"
   },
   "permissions": [
-    "user.profile.read",
-    "user.location.read"
+    "user.profile.read"
   ],
-  "allowedTools": [
-    "mail.send"
-  ],
+  "allowedTools": [],
   "hw_triggers": [],
   "dataRetention": {
-    "max_days": 30,
-    "deletion_webhook": "https://your-domain.ngrok-free.app/delete-user"
-  }
+    "max_days": 90,
+    "deletion_webhook": "https://raving-overlord-trousers.ngrok-free.dev/delete-user"
+  },
+  "categories": ["health", "lifestyle"],
+  "isPrivate": false,
+  "proactive": false
 }

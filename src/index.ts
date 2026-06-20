@@ -1,6 +1,7 @@
 import express, { Request, Response } from 'express';
 import dotenv from 'dotenv';
 import crypto from 'crypto';
+import Anthropic from '@anthropic-ai/sdk';
 import { verifyTraceSignature } from './hmac';
 
 dotenv.config();
@@ -11,96 +12,201 @@ const TRACE_HMAC_SECRET = process.env.TRACE_HMAC_SECRET || '';
 const TRACE_SKILL_ID = process.env.TRACE_SKILL_ID || '';
 const BRAIN_BASE_URL = process.env.BRAIN_BASE_URL || 'https://brain.endlessriver.ai';
 
-// Capture rawBody BEFORE JSON parsing — required for HMAC verification.
+const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+
 app.use(
   express.json({
     verify: (req: any, _res, buf) => { req.rawBody = buf; },
   })
 );
 
-// ─── 🟢 Webhook Endpoint ──────────────────────────────────────────────────────
-// media.photo, media.audio, media.video events arrive here.
-// Always: return 202 immediately, then process asynchronously and POST to callback_url.
-app.post('/webhook', verifyTraceSignature(TRACE_HMAC_SECRET), async (req: Request, res: Response) => {
-  const { event, user, request_id, callback_url } = req.body;
-  console.log(`[Webhook] Received ${event.channel} for user ${user.id}`);
+// ─── Types ───────────────────────────────────────────────────────────────────
 
-  // Acknowledge immediately — never keep the platform waiting.
+interface NutritionAnalysis {
+  foodItems: string[];
+  totalCalories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  fiber: number;
+  healthScore: number;
+  healthImpact: string;
+  mealSummary: string;
+}
+
+// ─── Vision Analysis ─────────────────────────────────────────────────────────
+
+async function analyzeFoodPhoto(imageUrl: string): Promise<NutritionAnalysis> {
+  const imageResponse = await fetch(imageUrl);
+  const imageBuffer = await imageResponse.arrayBuffer();
+  const base64Image = Buffer.from(imageBuffer).toString('base64');
+  const mimeType = (imageResponse.headers.get('content-type') || 'image/jpeg') as
+    'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp';
+
+  const response = await anthropic.messages.create({
+    model: 'claude-sonnet-4-6',
+    max_tokens: 512,
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'image', source: { type: 'base64', media_type: mimeType, data: base64Image } },
+        {
+          type: 'text',
+          text: `Analyze this food image and return ONLY this JSON structure with no markdown, no explanation, no extra fields:
+{
+  "foodItems": ["apple", "rice", ...],
+  "totalCalories": 350,
+  "protein": 12,
+  "carbs": 45,
+  "fat": 8,
+  "fiber": 4,
+  "healthScore": 7,
+  "healthImpact": "One concise sentence on health impact.",
+  "mealSummary": "5 words max, e.g. grilled chicken with rice"
+}
+Rules: foodItems is an array of strings. mealSummary is max 5 words, lowercase, no punctuation. healthImpact is exactly 1 sentence under 20 words.
+If no food is visible return: {"foodItems":[],"totalCalories":0,"protein":0,"carbs":0,"fat":0,"fiber":0,"healthScore":0,"healthImpact":"No food detected","mealSummary":"no food detected"}`
+        }
+      ]
+    }]
+  });
+
+  const text = (response.content[0] as any).text.trim();
+  return JSON.parse(text);
+}
+
+// ─── Webhook (/webhook) ───────────────────────────────────────────────────────
+
+app.post('/webhook', verifyTraceSignature(TRACE_HMAC_SECRET), async (req: Request, res: Response) => {
+  const { event, user, request_id, callback_url, pending_context } = req.body;
+  console.log(`[Webhook] ${event.channel} user=${user.id}`);
   res.status(202).json({ status: 'accepted' });
 
-  // Process asynchronously, then call back with results.
-  processEvent({ event, user, requestId: request_id, callbackUrl: callback_url })
-    .catch((err) => console.error('[Webhook] processing error:', err));
+  processWebhookEvent({ event, user, requestId: request_id, callbackUrl: callback_url, pendingContext: pending_context })
+    .catch(err => console.error('[Webhook] error:', err));
 });
 
-async function processEvent(opts: {
-  event: any;
-  user: any;
-  requestId: string;
-  callbackUrl: string;
+async function processWebhookEvent(opts: {
+  event: any; user: any; requestId: string; callbackUrl: string; pendingContext?: any;
 }) {
-  const { event, user, requestId, callbackUrl } = opts;
+  const { event, user, requestId, callbackUrl, pendingContext } = opts;
 
-  // TODO: add your processing logic here (vision, audio, etc.)
-  // Then POST the results to callbackUrl.
+  // Follow-up answer to a previous await_input (webhook-only path)
+  if (event.channel === 'instant.message' && pendingContext?.context_key === 'no_food_found') {
+    await postCallback(callbackUrl, requestId, [
+      {
+        type: 'feed_item',
+        content: { feed_type: 'skill', title: `Manual log: ${event.query}` }
+      },
+      {
+        type: 'notification',
+        content: { title: 'NutriLens', body: `Logged: ${event.query}` }
+      }
+    ]);
+    return;
+  }
 
-  const responses = [
+  if (event.channel !== 'media.photo' || !event.items?.length) return;
+
+  let analysis: NutritionAnalysis;
+  try {
+    analysis = await analyzeFoodPhoto(event.items[0].url);
+  } catch (err) {
+    console.error('[Analysis] vision error:', err);
+    await postCallback(callbackUrl, requestId, [{
+      type: 'notification',
+      content: { title: 'NutriLens', body: 'Could not analyze photo — try a clearer shot of your food.' }
+    }]);
+    return;
+  }
+
+  if (analysis.totalCalories === 0) {
+    await postCallback(callbackUrl, requestId, [
+      {
+        type: 'notification',
+        content: { title: 'NutriLens', body: "Couldn't spot food — what did you eat?" }
+      },
+      {
+        type: 'await_input',
+        content: {
+          question: "What did you eat? I'll log the calories for you.",
+          context_key: 'no_food_found',
+          context_payload: { image_url: event.items[0].url }
+        }
+      }
+    ]);
+    return;
+  }
+
+  const macroLine = `P ${analysis.protein}g · C ${analysis.carbs}g · F ${analysis.fat}g`;
+  await postCallback(callbackUrl, requestId, [
     {
       type: 'notification',
       content: {
-        title: 'Template Skill',
-        body: `Processed your ${event.channel} event.`,
-      },
+        title: `${analysis.totalCalories} kcal — ${analysis.mealSummary}`,
+        body: `${macroLine} · Score ${analysis.healthScore}/10`
+      }
     },
-  ];
-
-  await postCallback(callbackUrl, requestId, responses);
+    {
+      type: 'feed_item',
+      content: {
+        feed_type: 'skill',
+        title: `${analysis.mealSummary} · ${analysis.totalCalories} kcal`,
+        story: `${macroLine}\nHealth score: ${analysis.healthScore}/10\n${analysis.healthImpact}`
+      }
+    },
+    {
+      type: 'await_input',
+      content: {
+        question: 'Anything to add about this meal?',
+        context_key: 'meal_note',
+        context_payload: {
+          meal_summary: analysis.mealSummary,
+          calories: analysis.totalCalories
+        }
+      }
+    }
+  ]);
 }
 
-// ─── 🔵 MCP (JSON-RPC) Endpoint ──────────────────────────────────────────────
-// Used for dialog turns (voice queries).
+// ─── MCP (/mcp) ───────────────────────────────────────────────────────────────
+
 app.post('/mcp', async (req: Request, res: Response) => {
   const { jsonrpc, method, params, id } = req.body;
   if (jsonrpc !== '2.0') return res.status(400).send('Invalid JSON-RPC');
 
   if (method === 'tools/list') {
     return res.json({
-      jsonrpc: '2.0',
-      id,
+      jsonrpc: '2.0', id,
       result: {
-        tools: [
-          {
-            name: 'handle_dialog',
-            description: 'My main dialog tool.',
-            inputSchema: {
-              type: 'object',
-              properties: {
-                utterance: { type: 'string' }
-              }
+        tools: [{
+          name: 'handle_dialog',
+          description: 'Analyzes food photos for calories and macros, handles nutrition queries.',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              utterance: { type: 'string' },
+              userId: { type: 'string' },
+              items: { type: 'array' },
+              context: { type: 'object' },
+              pending_context: { type: 'object' },
+              user: { type: 'object' }
             }
           }
-        ]
+        }]
       }
     });
   }
 
-  if (method === 'tools/call') {
-    const { name, arguments: args } = params;
-    if (name === 'handle_dialog') {
+  if (method === 'tools/call' && params.name === 'handle_dialog') {
+    try {
+      const result = await handleDialog(params.arguments);
+      return res.json({ jsonrpc: '2.0', id, result });
+    } catch (err) {
+      console.error('[MCP] handleDialog error:', err);
       return res.json({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          content: [
-            { type: 'text', text: `You said: ${args.utterance}` },
-            {
-              type: 'embedded_responses',
-              responses: [
-                { type: 'feed_item', content: { title: 'Dialog Handled', story: args.utterance } }
-              ]
-            }
-          ]
-        }
+        jsonrpc: '2.0', id,
+        result: { content: [{ type: 'text', text: 'Something went wrong — please try again.' }] }
       });
     }
   }
@@ -108,11 +214,129 @@ app.post('/mcp', async (req: Request, res: Response) => {
   res.status(404).json({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } });
 });
 
-// ─── Callback helper ─────────────────────────────────────────────────────────
-// Sign and POST the skill's response back to the platform after async processing.
+async function handleDialog(args: any) {
+  const { utterance = '', items = [], context, pending_context } = args;
+
+  // ── Pending follow-ups ────────────────────────────────────────────────────
+
+  if (pending_context?.context_key === 'meal_note') {
+    const { meal_summary, calories } = pending_context.context_payload ?? {};
+    const isSkip = /^(skip|no|nothing|ok|yes|sure|fine|sounds good|no thanks|log it)\b/i.test(utterance.trim());
+    if (isSkip) {
+      return { content: [{ type: 'text', text: `Got it — ${meal_summary ?? 'meal'} saved.` }] };
+    }
+    return { content: [{ type: 'text', text: `Added your note to the ${meal_summary ?? 'meal'} entry.` }] };
+  }
+
+  if (pending_context?.context_key === 'no_food_found') {
+    return {
+      content: [
+        { type: 'text', text: `Got it — logged: ${utterance}.` },
+        {
+          type: 'embedded_responses',
+          responses: [{
+            type: 'feed_item',
+            content: { feed_type: 'skill', title: `Manual log: ${utterance}` }
+          }]
+        }
+      ]
+    };
+  }
+
+  // ── Real-time food photo (instant.image or phone image) ───────────────────
+
+  if (items.length > 0) {
+    let analysis: NutritionAnalysis;
+    try {
+      analysis = await analyzeFoodPhoto(items[0].url);
+    } catch {
+      return { content: [{ type: 'text', text: 'Could not analyze the photo — try a clearer shot.' }] };
+    }
+
+    if (analysis.totalCalories === 0) {
+      return {
+        content: [
+          { type: 'text', text: "I couldn't spot food in that photo." },
+          {
+            type: 'embedded_responses',
+            responses: [{
+              type: 'await_input',
+              content: {
+                question: "What did you eat? I'll log it for you.",
+                context_key: 'no_food_found',
+                context_payload: { image_url: items[0].url }
+              }
+            }]
+          }
+        ]
+      };
+    }
+
+    const macroLine = `Protein ${analysis.protein}g, carbs ${analysis.carbs}g, fat ${analysis.fat}g.`;
+    const spoken = `${analysis.mealSummary}: ${analysis.totalCalories} calories. ${macroLine} Health score ${analysis.healthScore} out of 10. ${analysis.healthImpact}`;
+
+    return {
+      content: [
+        { type: 'text', text: spoken },
+        {
+          type: 'embedded_responses',
+          responses: [
+            {
+              type: 'feed_item',
+              content: {
+                feed_type: 'skill',
+                title: `${analysis.mealSummary} · ${analysis.totalCalories} kcal`,
+                story: `P ${analysis.protein}g · C ${analysis.carbs}g · F ${analysis.fat}g\nHealth score: ${analysis.healthScore}/10\n${analysis.healthImpact}`
+              }
+            },
+            {
+              type: 'await_input',
+              content: {
+                question: 'Anything to add about this meal?',
+                context_key: 'meal_note',
+                context_payload: { meal_summary: analysis.mealSummary, calories: analysis.totalCalories }
+              }
+            }
+          ]
+        }
+      ]
+    };
+  }
+
+  // ── Voice queries without image ───────────────────────────────────────────
+
+  return {
+    content: [{ type: 'text', text: 'Show me a photo of your food and I\'ll calculate the calories, macros, and health score.' }]
+  };
+}
+
+// ─── Install Webhook (/install) ───────────────────────────────────────────────
+
+const installedUsers = new Map<string, any>();
+
+app.post('/install', verifyTraceSignature(TRACE_HMAC_SECRET), (req: Request, res: Response) => {
+  const { event, user } = req.body;
+  if (!user?.id) return res.status(400).json({ error: 'Missing user.id' });
+  console.log(`[Install] ${event} user=${user.id}`);
+  if (event === 'install') installedUsers.set(user.id, user);
+  else if (event === 'uninstall') installedUsers.delete(user.id);
+  else return res.status(400).json({ error: `Unknown event: ${event}` });
+  res.json({ ok: true });
+});
+
+// ─── Delete User (/delete-user) ───────────────────────────────────────────────
+
+app.post('/delete-user', (req: Request, res: Response) => {
+  const { user_id } = req.body;
+  installedUsers.delete(user_id);
+  console.log(`[Cleanup] Deleted user ${user_id}`);
+  res.json({ ok: true });
+});
+
+// ─── Callback Helper ──────────────────────────────────────────────────────────
 
 async function postCallback(callbackUrl: string, requestId: string, responses: any[]) {
-  const body      = JSON.stringify({ request_id: requestId, status: 'success', responses });
+  const body = JSON.stringify({ request_id: requestId, status: 'success', responses });
   const timestamp = Date.now().toString();
   const signature = 'sha256=' + crypto
     .createHmac('sha256', TRACE_HMAC_SECRET)
@@ -131,73 +355,6 @@ async function postCallback(callbackUrl: string, requestId: string, responses: a
   console.log(`[Callback] → ${res.status}`);
 }
 
-// ─── 🟣 Proactive Push API Helper ───────────────────────────────────────────
-// Use this to send responses on your own schedule (cron, job queue, etc.)
-// without a triggering event from the platform.
-
-// Use user_id from installedUsers (populated via POST /install) — not from webhook dispatches.
-async function sendPushResponse(user_id: string, responses: any[]) {
-  const url = `${BRAIN_BASE_URL}/api/skill-push/${TRACE_SKILL_ID}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${TRACE_HMAC_SECRET}`,
-    },
-    body: JSON.stringify({ user_id, responses }),
-  });
-  if (!res.ok) {
-    const text = await res.text();
-    console.error(`[Push] ${res.status} ${text}`);
-  }
-}
-
-// ─── 🟡 Install Webhook ───────────────────────────────────────────────────────
-// Platform POSTs here (HMAC-signed) when a user installs or uninstalls.
-// Register proxyUserIds here — required for proactive push (see sendPushResponse).
-
-const installedUsers = new Map<string, {
-  timezone?: string;
-  locale?: string;
-  first_name?: string;
-  last_name?: string;
-  installed_at?: string;
-}>();
-
-app.post('/install', verifyTraceSignature(TRACE_HMAC_SECRET), (req: Request, res: Response) => {
-  const { event, skill_id, user, installed_at } = req.body;
-
-  if (!user?.id) {
-    return res.status(400).json({ error: 'Missing user.id' });
-  }
-
-  console.log(`[Install] ${event} user=${user.id} skill=${skill_id}`);
-
-  if (event === 'install') {
-    installedUsers.set(user.id, {
-      timezone: user.timezone,
-      locale: user.locale,
-      first_name: user.first_name,
-      last_name: user.last_name,
-      installed_at,
-    });
-  } else if (event === 'uninstall') {
-    installedUsers.delete(user.id);
-    // TODO: cancel pending jobs/reminders for user.id
-  } else {
-    return res.status(400).json({ error: `Unknown event: ${event}` });
-  }
-
-  res.json({ ok: true });
-});
-
-// ─── Lifecycle / Deletion ────────────────────────────────────────────────────
-app.post('/delete-user', (req: Request, res: Response) => {
-  const { user_id } = req.body;
-  console.log(`[Cleanup] Deleting data for user ${user_id}`);
-  res.json({ ok: true });
-});
-
 app.listen(PORT, () => {
-  console.log(`🚀 Skill template running at http://localhost:${PORT}`);
+  console.log(`🥗 NutriLens skill running at http://localhost:${PORT}`);
 });
