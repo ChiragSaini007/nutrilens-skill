@@ -106,7 +106,8 @@ async function processWebhookEvent(opts: {
     return;
   }
 
-  if (event.channel !== 'media.photo' || !event.items?.length) return;
+  const isPhotoChannel = event.channel === 'media.photo' || event.channel === 'instant.image';
+  if (!isPhotoChannel || !event.items?.length) return;
 
   let analysis: NutritionAnalysis;
   try {
