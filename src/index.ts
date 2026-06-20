@@ -79,7 +79,7 @@ If no food is visible return: {"foodItems":[],"totalCalories":0,"protein":0,"car
 
 app.post('/webhook', verifyTraceSignature(TRACE_HMAC_SECRET), async (req: Request, res: Response) => {
   const { event, user, request_id, callback_url, pending_context } = req.body;
-  console.log(`[Webhook] ${event.channel} user=${user.id}`);
+  console.log(`[Webhook] ${event.channel} user=${user.id} callback=${callback_url} items=${JSON.stringify(event.items)}`);
   res.status(202).json({ status: 'accepted' });
 
   processWebhookEvent({ event, user, requestId: request_id, callbackUrl: callback_url, pendingContext: pending_context })
