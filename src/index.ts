@@ -174,6 +174,7 @@ async function processWebhookEvent(opts: {
 
 app.post('/mcp', async (req: Request, res: Response) => {
   const { jsonrpc, method, params, id } = req.body;
+  console.log(`[MCP] method=${method} tool=${params?.name} user=${params?.arguments?.userId} hasImage=${!!params?.arguments?.items?.length} source=${params?.arguments?.context?.source}`);
   if (jsonrpc !== '2.0') return res.status(400).send('Invalid JSON-RPC');
 
   if (method === 'tools/list') {
