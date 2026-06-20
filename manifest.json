@@ -4,10 +4,10 @@
   "version": "1.0.0",
   "interface": "hybrid",
   "endpoints": {
-    "webhook": "https://raving-overlord-trousers.ngrok-free.dev/webhook",
-    "mcp": "https://raving-overlord-trousers.ngrok-free.dev/mcp",
-    "install_webhook": "https://raving-overlord-trousers.ngrok-free.dev/install",
-    "deletion_webhook": "https://raving-overlord-trousers.ngrok-free.dev/delete-user"
+    "webhook": "https://nutrilens-production-ff8c.up.railway.app/webhook",
+    "mcp": "https://nutrilens-production-ff8c.up.railway.app/mcp",
+    "install_webhook": "https://nutrilens-production-ff8c.up.railway.app/install",
+    "deletion_webhook": "https://nutrilens-production-ff8c.up.railway.app/delete-user"
   },
   "triggers": [
     { "channel": "instant.image", "routing_mode": "active" },
@@ -27,7 +27,7 @@
   "hw_triggers": [],
   "dataRetention": {
     "max_days": 90,
-    "deletion_webhook": "https://raving-overlord-trousers.ngrok-free.dev/delete-user"
+    "deletion_webhook": "https://nutrilens-production-ff8c.up.railway.app/delete-user"
   },
   "categories": ["health", "lifestyle"],
   "isPrivate": false,
